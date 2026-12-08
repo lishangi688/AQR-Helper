@@ -19,6 +19,13 @@ namespace AQRLiteHelper.Overlay
 
         private static DownloadOverlay? _instance;
 
+        /// <summary>
+        /// Whether the overlay (and so the level picker) exists. Without it a pending
+        /// selection could never finish and would keep the bridge busy. Read from the
+        /// bridge thread, so it is a plain reference check, not Unity's overloaded ==.
+        /// </summary>
+        public static bool IsInstalled => !ReferenceEquals(_instance, null);
+
         private OverlaySnapshot _snapshot = OverlaySnapshot.Empty;
         private int _seenVersion = -1;
         private string? _appliedTitle;

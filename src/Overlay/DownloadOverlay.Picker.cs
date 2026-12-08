@@ -128,6 +128,22 @@ namespace AQRLiteHelper.Overlay
             _pickerGroup.interactable = true;
             _pickerGroup.blocksRaycasts = true;
             GameInputGuard.Blocking = true;
+            ClearUiSelection();
+        }
+
+        /// <summary>
+        /// A game button that still has keyboard focus would receive Unity's Submit on
+        /// Enter as well as the picker's shortcut. Focus stays cleared while the picker
+        /// is open, so Enter has a single handler. It is deliberately not restored on
+        /// close: the same key press could then land on the restored button.
+        /// </summary>
+        private static void ClearUiSelection()
+        {
+            var eventSystem = EventSystem.current;
+            if (eventSystem != null && eventSystem.currentSelectedGameObject != null && !eventSystem.alreadySelecting)
+            {
+                eventSystem.SetSelectedGameObject(null);
+            }
         }
 
         private void HidePicker()
@@ -217,6 +233,8 @@ namespace AQRLiteHelper.Overlay
                 eventSystem.AddComponent<StandaloneInputModule>();
             }
 
+            ClearUiSelection();
+
             var count = Math.Min(9, _snapshot.Candidates.Count);
             for (var i = 0; i < count; i++)
             {
@@ -240,37 +258,28 @@ namespace AQRLiteHelper.Overlay
         private void ChoosePickerRow(int index)
         {
             var snapshot = _snapshot;
-            if (!_pickerVisible || snapshot.Phase != OverlayPhase.Selecting || index >= snapshot.Candidates.Count)
+            var selection = snapshot.Selection;
+            if (!_pickerVisible || snapshot.Phase != OverlayPhase.Selecting || selection == null
+                || index >= selection.Candidates.Count)
             {
                 return;
             }
 
-            var candidate = snapshot.Candidates[index];
+            // The selection publishes the outcome, which moves the card to Opening or Error.
             HidePicker();
-            Main.Mod?.Logger.Log($"选择打开关卡 {snapshot.LevelId} 的谱面：{candidate.RelativePath}");
-            DownloadOverlayState.Update(snapshot.RequestId, s => s.With(
-                phase: OverlayPhase.Opening,
-                levelPath: candidate.Path,
-                message: "正在打开编辑器…"));
-
-            var result = BridgeHandlers.OpenLevel(candidate.Path, snapshot.LevelId);
-            if (!result.success)
-            {
-                DownloadOverlayState.Update(snapshot.RequestId, s => s.With(phase: OverlayPhase.Error, message: result.message));
-            }
+            selection.Choose(selection.Candidates[index]);
         }
 
         private void CancelPicker()
         {
-            var snapshot = _snapshot;
-            if (!_pickerVisible)
+            var selection = _snapshot.Selection;
+            if (!_pickerVisible || selection == null)
             {
                 return;
             }
 
             HidePicker();
-            Main.Mod?.Logger.Log($"已取消打开关卡 {snapshot.LevelId}，文件保留在：{Path.GetDirectoryName(snapshot.Candidates[0].Path)}");
-            DownloadOverlayState.Update(snapshot.RequestId, s => s.With(phase: OverlayPhase.Hidden));
+            selection.Cancel();
         }
 
         private Button CreateButton(RectTransform parent, string name, float left, float top, float width, float height, Color color)

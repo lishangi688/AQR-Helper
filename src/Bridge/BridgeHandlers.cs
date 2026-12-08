@@ -63,9 +63,11 @@ namespace AQRLiteHelper.Bridge
 
             if (Interlocked.CompareExchange(ref _busy, 1, 0) != 0)
             {
-                return BridgeResult.Conflict("BUSY", "已有谱面正在下载或打开，请稍后重试。");
+                return BridgeResult.Conflict("BUSY", "已有谱面正在下载、打开或等待在游戏中选择，请稍后重试。");
             }
 
+            // Set when the busy flag is handed to an in-game LevelSelection, which releases it.
+            var busyHandedOff = false;
             var requestId = Guid.NewGuid().ToString("N");
             var fileName = string.IsNullOrWhiteSpace(request.fileName)
                 ? $"level_{request.levelId}.zip"
@@ -142,22 +144,33 @@ namespace AQRLiteHelper.Bridge
                         + string.Join("，", candidates.Select(c => $"{c.RelativePath}（{c.Size} 字节）")));
                 }
 
-                if (candidates.Count > 1 && Main.Settings.ChooseLevelManually)
+                if (candidates.Count > 1 && Main.Settings.ChooseLevelManually && DownloadOverlay.IsInstalled)
                 {
-                    // The browser request ends here; the in-game picker opens the chosen file.
+                    // The browser request ends here; the in-game picker opens the chosen file
+                    // and keeps this request busy until the player chooses or cancels.
                     const string selectMessage = "谱面已下载，请在游戏中选择要打开的谱面。";
-                    PublishProgress(requestId, request.levelId, "success", 1L, 1L, selectMessage);
-                    DownloadOverlayState.Update(requestId, s => s.With(
-                        phase: OverlayPhase.Selecting,
-                        candidates: candidates,
-                        message: selectMessage));
+                    var levelId = request.levelId;
+                    var selection = new LevelSelection(requestId, levelId, candidates, (state, message) =>
+                    {
+                        try
+                        {
+                            PublishProgress(requestId, levelId, state, 1L, 1L, message);
+                        }
+                        finally
+                        {
+                            Volatile.Write(ref _busy, 0);
+                        }
+                    });
+                    DownloadOverlayState.Update(requestId, s => s.With(candidates: candidates, selection: selection));
+                    PublishProgress(requestId, levelId, "selecting", 1L, 1L, selectMessage);
+                    busyHandedOff = true;
                     return new BridgeResult(200, BridgeResponse.Ok(selectMessage, "selecting", requestId));
                 }
 
                 var levelPath = candidates[0].Path;
                 DownloadOverlayState.Update(requestId, s => s.With(levelPath: levelPath));
                 PublishProgress(requestId, request.levelId, "opening", 1L, 1L, "下载完成，正在打开谱面。");
-                var result = await _queue.Enqueue(() => OpenLevel(levelPath, request.levelId)).ConfigureAwait(false);
+                var result = await _queue.Enqueue(() => OpenLevelSafely(levelPath, request.levelId)).ConfigureAwait(false);
                 result.requestId = requestId;
                 PublishProgress(
                     requestId,
@@ -176,7 +189,10 @@ namespace AQRLiteHelper.Bridge
             }
             finally
             {
-                Volatile.Write(ref _busy, 0);
+                if (!busyHandedOff)
+                {
+                    Volatile.Write(ref _busy, 0);
+                }
             }
         }
 
@@ -198,8 +214,25 @@ namespace AQRLiteHelper.Bridge
             response.ContentLength64 = 0;
         }
 
-        /// <summary>Opens <paramref name="path"/> in the editor. Must run on the Unity main thread.</summary>
-        internal static BridgeResponse OpenLevel(string path, int levelId)
+        /// <summary>
+        /// Opens <paramref name="path"/> in the editor, turning exceptions from the game's
+        /// scene or editor code into an OPEN_FAILED response. Shared by the automatic
+        /// path and the in-game picker. Must run on the Unity main thread.
+        /// </summary>
+        internal static BridgeResponse OpenLevelSafely(string path, int levelId)
+        {
+            try
+            {
+                return OpenLevel(path, levelId);
+            }
+            catch (Exception ex)
+            {
+                Main.Mod?.Logger.Error($"关卡 {levelId} 打开失败：{ex}");
+                return BridgeResponse.Fail("OPEN_FAILED", "谱面打开失败，请查看游戏日志。");
+            }
+        }
+
+        private static BridgeResponse OpenLevel(string path, int levelId)
         {
             if (ADOBase.isLevelEditor && ADOBase.editor != null)
             {
@@ -242,8 +275,10 @@ namespace AQRLiteHelper.Bridge
             // "success" only means the scene switch was requested; the overlay
             // stays in Opening until it sees the level actually loaded.
             var phase = state == "downloading" ? OverlayPhase.Downloading
+                : state == "selecting" ? OverlayPhase.Selecting
                 : state == "opening" || state == "success" ? OverlayPhase.Opening
                 : state == "error" ? OverlayPhase.Error
+                : state == "cancelled" ? OverlayPhase.Hidden
                 : OverlayPhase.Preparing;
             DownloadOverlayState.Update(requestId, s => s.With(
                 phase: phase,
