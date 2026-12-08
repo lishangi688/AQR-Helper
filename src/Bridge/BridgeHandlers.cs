@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Text;
 using System.Threading;
@@ -123,20 +124,40 @@ namespace AQRLiteHelper.Bridge
                 }
 
                 DownloadOverlayState.Update(requestId, s => s.With(phase: OverlayPhase.Extracting));
-                var resolvedLevel = LevelArchiveExtractor.ResolveLevelPath(download.Path);
-                if (!resolvedLevel.Success)
+                var extracted = LevelArchiveExtractor.ExtractLevel(download.Path);
+                if (!extracted.Success)
                 {
-                    Main.Mod?.Logger.Error($"关卡 {request.levelId} 解包失败：{resolvedLevel.Message}");
-                    PublishProgress(requestId, request.levelId, "error", 0L, -1L, resolvedLevel.Message);
+                    Main.Mod?.Logger.Error($"关卡 {request.levelId} 解包失败：{extracted.Message}");
+                    PublishProgress(requestId, request.levelId, "error", 0L, -1L, extracted.Message);
                     return BridgeResult.Error(
                         "LEVEL_FILE_NOT_FOUND",
-                        $"谱面解包失败：{resolvedLevel.Message}",
+                        $"谱面解包失败：{extracted.Message}",
                         requestId);
                 }
 
-                DownloadOverlayState.Update(requestId, s => s.With(levelPath: resolvedLevel.Path));
+                var candidates = extracted.Candidates;
+                if (candidates.Count > 1)
+                {
+                    Main.Mod?.Logger.Log($"关卡 {request.levelId} 有 {candidates.Count} 个谱面文件："
+                        + string.Join("，", candidates.Select(c => $"{c.RelativePath}（{c.Size} 字节）")));
+                }
+
+                if (candidates.Count > 1 && Main.Settings.ChooseLevelManually)
+                {
+                    // The browser request ends here; the in-game picker opens the chosen file.
+                    const string selectMessage = "谱面已下载，请在游戏中选择要打开的谱面。";
+                    PublishProgress(requestId, request.levelId, "success", 1L, 1L, selectMessage);
+                    DownloadOverlayState.Update(requestId, s => s.With(
+                        phase: OverlayPhase.Selecting,
+                        candidates: candidates,
+                        message: selectMessage));
+                    return new BridgeResult(200, BridgeResponse.Ok(selectMessage, "selecting", requestId));
+                }
+
+                var levelPath = candidates[0].Path;
+                DownloadOverlayState.Update(requestId, s => s.With(levelPath: levelPath));
                 PublishProgress(requestId, request.levelId, "opening", 1L, 1L, "下载完成，正在打开谱面。");
-                var result = await _queue.Enqueue(() => OpenLevel(resolvedLevel.Path, request.levelId)).ConfigureAwait(false);
+                var result = await _queue.Enqueue(() => OpenLevel(levelPath, request.levelId)).ConfigureAwait(false);
                 result.requestId = requestId;
                 PublishProgress(
                     requestId,
@@ -177,7 +198,8 @@ namespace AQRLiteHelper.Bridge
             response.ContentLength64 = 0;
         }
 
-        private static BridgeResponse OpenLevel(string path, int levelId)
+        /// <summary>Opens <paramref name="path"/> in the editor. Must run on the Unity main thread.</summary>
+        internal static BridgeResponse OpenLevel(string path, int levelId)
         {
             if (ADOBase.isLevelEditor && ADOBase.editor != null)
             {

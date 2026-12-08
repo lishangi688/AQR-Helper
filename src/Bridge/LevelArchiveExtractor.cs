@@ -6,16 +6,41 @@ using System.Linq;
 
 namespace AQRLiteHelper.Bridge
 {
+    /// <summary>A playable .adofai file found in a downloaded level.</summary>
+    internal sealed class LevelCandidate
+    {
+        public LevelCandidate(string path, string relativePath, long size)
+        {
+            Path = path;
+            RelativePath = relativePath;
+            Size = size;
+        }
+
+        public string Path { get; }
+
+        /// <summary>Path inside the extracted level folder, for display.</summary>
+        public string RelativePath { get; }
+
+        public long Size { get; }
+    }
+
     internal static class LevelArchiveExtractor
     {
         // Windows MAX_PATH (260) minus the terminating null.
         private const int MaxPathLength = 259;
 
-        public static (bool Success, string Path, string Message) ResolveLevelPath(string downloadedPath)
+        private static readonly string[] PreferredNames = { "level", "main" };
+
+        /// <summary>
+        /// Extracts the download if it is an archive and returns its .adofai files,
+        /// best guess first (see <see cref="RankCandidates"/>).
+        /// </summary>
+        public static (bool Success, IReadOnlyList<LevelCandidate> Candidates, string Message) ExtractLevel(string downloadedPath)
         {
             if (!IsZipArchive(downloadedPath))
             {
-                return (true, downloadedPath, string.Empty);
+                var info = new FileInfo(downloadedPath);
+                return (true, new[] { new LevelCandidate(downloadedPath, info.Name, info.Length) }, string.Empty);
             }
 
             // "X.zip" extracts to "X"; the old "X.zip.extracted" wasted 14 characters of path.
@@ -32,26 +57,46 @@ namespace AQRLiteHelper.Bridge
                 Directory.CreateDirectory(directory);
                 ExtractArchive(downloadedPath, directory);
 
-                var levelPath = Directory
+                var root = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                var candidates = RankCandidates(Directory
                     .GetFiles(directory, "*.adofai", SearchOption.AllDirectories)
-                    .Where(path => !Path.GetFileName(path).Equals("backup.adofai", StringComparison.OrdinalIgnoreCase))
-                    .Where(path => !Path.GetFileName(path).StartsWith(".", StringComparison.Ordinal))
-                    .OrderBy(path => Path.GetFileName(path).Equals("main.adofai", StringComparison.OrdinalIgnoreCase) ? 0 : 1)
-                    .ThenBy(path => path, StringComparer.OrdinalIgnoreCase)
-                    .FirstOrDefault();
-
-                if (string.IsNullOrWhiteSpace(levelPath))
+                    .Select(path => new FileInfo(path))
+                    .Select(info => new LevelCandidate(info.FullName, info.FullName.Substring(root.Length), info.Length)));
+                if (candidates.Count == 0)
                 {
-                    return (false, string.Empty, "压缩包中没有找到 .adofai 谱面文件。");
+                    return (false, Array.Empty<LevelCandidate>(), "压缩包中没有找到 .adofai 谱面文件。");
                 }
 
-                return (true, levelPath, string.Empty);
+                return (true, candidates, string.Empty);
             }
             catch (Exception ex)
             {
                 TryDeleteDirectory(directory);
-                return (false, string.Empty, ex.Message);
+                return (false, Array.Empty<LevelCandidate>(), ex.Message);
             }
+        }
+
+        /// <summary>
+        /// Drops hidden files and backups ("backup" anywhere in the name, unless that
+        /// would leave nothing), then ranks "level.adofai" / "main.adofai" first and
+        /// the rest by size, largest first: the real chart is usually the biggest file,
+        /// while test or simplified versions are smaller.
+        /// </summary>
+        internal static List<LevelCandidate> RankCandidates(IEnumerable<LevelCandidate> found)
+        {
+            var visible = found
+                .Where(candidate => !Path.GetFileName(candidate.Path).StartsWith(".", StringComparison.Ordinal))
+                .ToList();
+            var withoutBackups = visible
+                .Where(candidate => Path.GetFileName(candidate.Path).IndexOf("backup", StringComparison.OrdinalIgnoreCase) < 0)
+                .ToList();
+
+            return (withoutBackups.Count > 0 ? withoutBackups : visible)
+                .OrderBy(candidate => PreferredNames.Any(name => Path.GetFileNameWithoutExtension(candidate.Path)
+                    .Equals(name, StringComparison.OrdinalIgnoreCase)) ? 0 : 1)
+                .ThenByDescending(candidate => candidate.Size)
+                .ThenBy(candidate => candidate.RelativePath, StringComparer.OrdinalIgnoreCase)
+                .ToList();
         }
 
         private static bool IsZipArchive(string path)

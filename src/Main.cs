@@ -35,12 +35,14 @@ namespace AQRLiteHelper
                 modEntry.Logger.Log("Mod enabled / Mod 已启用");
                 StartBridge();
                 DownloadOverlay.Install();
+                GameInputGuard.Install(modEntry.Info.Id);
             }
             else
             {
                 modEntry.Logger.Log("Mod disabled / Mod 已禁用");
                 StopBridge();
                 DownloadOverlay.Uninstall();
+                GameInputGuard.Uninstall();
             }
 
             return true;

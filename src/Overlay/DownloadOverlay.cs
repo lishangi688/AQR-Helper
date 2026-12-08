@@ -57,6 +57,7 @@ namespace AQRLiteHelper.Overlay
         private void Awake()
         {
             BuildUi();
+            BuildPicker();
             _group.alpha = 0f;
             _canvas.enabled = false;
         }
@@ -64,6 +65,7 @@ namespace AQRLiteHelper.Overlay
         private void OnDestroy()
         {
             DestroyUiResources();
+            DestroyPicker();
         }
 
         private void Update()
@@ -80,6 +82,7 @@ namespace AQRLiteHelper.Overlay
             }
 
             UpdateProgressBar();
+            UpdatePicker();
 
             var visible = _snapshot.Phase != OverlayPhase.Hidden && Time.unscaledTime < _hideAt;
             _group.alpha = Mathf.MoveTowards(_group.alpha, visible ? 1f : 0f, Time.unscaledDeltaTime * FadeSpeed);
@@ -115,6 +118,15 @@ namespace AQRLiteHelper.Overlay
             _seenVersion = snapshot.Version;
             ApplyTexts();
             ApplyGrades();
+
+            if (snapshot.Phase == OverlayPhase.Selecting && snapshot.Candidates.Count > 0)
+            {
+                ShowPicker(snapshot);
+            }
+            else
+            {
+                HidePicker();
+            }
         }
 
         private void SampleSpeed(long loaded, float now)
