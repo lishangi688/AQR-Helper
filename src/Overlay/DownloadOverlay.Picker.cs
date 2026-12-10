@@ -127,7 +127,7 @@ namespace AQRLiteHelper.Overlay
             _pickerRoot.SetActive(true);
             _pickerGroup.interactable = true;
             _pickerGroup.blocksRaycasts = true;
-            GameInputGuard.Blocking = true;
+            GameInputGuard.Block();
             ClearUiSelection();
         }
 
@@ -156,7 +156,7 @@ namespace AQRLiteHelper.Overlay
             _pickerVisible = false;
             _pickerGroup.interactable = false;
             _pickerGroup.blocksRaycasts = false;
-            GameInputGuard.Blocking = false;
+            GameInputGuard.Release();
         }
 
         private void RebuildPickerRows(IReadOnlyList<LevelCandidate> candidates)
@@ -304,7 +304,7 @@ namespace AQRLiteHelper.Overlay
 
         private void DestroyPicker()
         {
-            GameInputGuard.Blocking = false;
+            GameInputGuard.Release();
             if (_pickerRoot != null)
             {
                 Destroy(_pickerRoot);

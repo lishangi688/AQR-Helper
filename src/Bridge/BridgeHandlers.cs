@@ -88,45 +88,83 @@ namespace AQRLiteHelper.Bridge
                         requestId);
                 }
 
-                var lastPercentage = -1;
-                var lastReportAt = DateTime.MinValue;
-                var download = await AssetDownloader.DownloadAsync(
-                    request.downloadUrl,
-                    directory,
-                    fileName,
-                    Main.Settings.EffectiveDownloadConnections,
-                    CancellationToken.None,
-                    (loaded, total) =>
-                    {
-                        var percentage = CalculatePercentage(loaded, total);
-                        var now = DateTime.UtcNow;
-                        var shouldReport = loaded == 0L
-                            || (percentage >= 0 && percentage != lastPercentage)
-                            || now - lastReportAt >= TimeSpan.FromMilliseconds(100);
-                        if (!shouldReport)
-                        {
-                            return;
-                        }
-
-                        lastPercentage = percentage;
-                        lastReportAt = now;
-                        PublishProgress(
-                            requestId,
-                            request.levelId,
-                            "downloading",
-                            loaded,
-                            total,
-                            "正在下载谱面。");
-                    }).ConfigureAwait(false);
-                if (!download.Success)
+                // Reuse a previous download when the server still has the same file (same
+                // ETag and size); if the server cannot be reached, fall back to the local copy.
+                RemoteFileInfo? remote = null;
+                var offline = false;
+                var cached = Main.Settings.ReuseDownloadedLevels ? DownloadCache.Find(directory, request.levelId) : null;
+                if (Main.Settings.ReuseDownloadedLevels)
                 {
-                    Main.Mod?.Logger.Error($"关卡 {request.levelId} 下载失败：{download.Message}");
-                    PublishProgress(requestId, request.levelId, "error", 0L, -1L, download.Message);
-                    return BridgeResult.Error("DOWNLOAD_FAILED", $"谱面下载失败：{download.Message}", requestId);
+                    try
+                    {
+                        remote = await AssetDownloader.ProbeAsync(request.downloadUrl, CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        offline = true;
+                        Main.Mod?.Logger.Warning($"无法检查关卡 {request.levelId} 是否有更新：{ex.Message}");
+                    }
                 }
 
-                DownloadOverlayState.Update(requestId, s => s.With(phase: OverlayPhase.Extracting));
-                var extracted = LevelArchiveExtractor.ExtractLevel(download.Path);
+                string archivePath;
+                string extractingMessage;
+                if (cached != null && (offline || (remote != null && remote.ETag == cached.ETag && remote.Size == cached.Size)))
+                {
+                    archivePath = cached.ArchivePath;
+                    extractingMessage = offline ? "无法检查更新，使用本地版本，正在解压…" : "本地已是最新版本，正在解压…";
+                    Main.Mod?.Logger.Log($"关卡 {request.levelId} 使用本地已下载的文件{(offline ? "（无法检查更新）" : "（与服务器一致）")}：{archivePath}");
+                    PublishProgress(requestId, request.levelId, "preparing", 0L, -1L,
+                        offline ? "无法连接服务器检查更新，使用本地已下载的版本。" : "本地已是最新版本，跳过下载。");
+                }
+                else
+                {
+                    var lastPercentage = -1;
+                    var lastReportAt = DateTime.MinValue;
+                    var download = await AssetDownloader.DownloadAsync(
+                        request.downloadUrl,
+                        directory,
+                        fileName,
+                        Main.Settings.EffectiveDownloadConnections,
+                        CancellationToken.None,
+                        (loaded, total) =>
+                        {
+                            var percentage = CalculatePercentage(loaded, total);
+                            var now = DateTime.UtcNow;
+                            var shouldReport = loaded == 0L
+                                || (percentage >= 0 && percentage != lastPercentage)
+                                || now - lastReportAt >= TimeSpan.FromMilliseconds(100);
+                            if (!shouldReport)
+                            {
+                                return;
+                            }
+
+                            lastPercentage = percentage;
+                            lastReportAt = now;
+                            PublishProgress(
+                                requestId,
+                                request.levelId,
+                                "downloading",
+                                loaded,
+                                total,
+                                "正在下载谱面。");
+                        }).ConfigureAwait(false);
+                    if (!download.Success)
+                    {
+                        Main.Mod?.Logger.Error($"关卡 {request.levelId} 下载失败：{download.Message}");
+                        PublishProgress(requestId, request.levelId, "error", 0L, -1L, download.Message);
+                        return BridgeResult.Error("DOWNLOAD_FAILED", $"谱面下载失败：{download.Message}", requestId);
+                    }
+
+                    archivePath = download.Path;
+                    extractingMessage = "正在解压谱面…";
+                    if (remote != null && !string.IsNullOrEmpty(remote.ETag) && new FileInfo(archivePath).Length == remote.Size)
+                    {
+                        DownloadCache.Record(directory, request.levelId, archivePath, remote);
+                    }
+                }
+
+                DownloadOverlayState.Update(requestId, s => s.With(phase: OverlayPhase.Extracting, message: extractingMessage));
+                var extracted = LevelArchiveExtractor.ExtractLevel(archivePath);
                 if (!extracted.Success)
                 {
                     Main.Mod?.Logger.Error($"关卡 {request.levelId} 解包失败：{extracted.Message}");

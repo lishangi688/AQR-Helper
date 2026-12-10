@@ -1,14 +1,32 @@
 using System;
 using System.IO;
+using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace AQRLiteHelper.Bridge
 {
+    /// <summary>Identity of a remote file: its ETag (content fingerprint) and size.</summary>
+    internal sealed class RemoteFileInfo
+    {
+        public RemoteFileInfo(string eTag, long size)
+        {
+            ETag = eTag;
+            Size = size;
+        }
+
+        public string ETag { get; }
+
+        public long Size { get; }
+    }
+
     internal static class AssetDownloader
     {
         private const int BufferSize = 81920;
+
+        private static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(10);
 
         private static readonly HttpClient Client = CreateClient();
 
@@ -71,6 +89,35 @@ namespace AQRLiteHelper.Bridge
                 TryDelete(temporaryPath);
                 return (false, string.Empty, ex.Message);
             }
+        }
+
+        /// <summary>
+        /// Requests the first byte of <paramref name="url"/> to learn the file's ETag and
+        /// total size without downloading it. Returns null when the server answers with
+        /// an error status; throws when it cannot be reached (e.g. offline).
+        /// </summary>
+        public static async Task<RemoteFileInfo?> ProbeAsync(string url, CancellationToken cancellationToken)
+        {
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps)
+            {
+                return null;
+            }
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(ProbeTimeout);
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            request.Headers.Range = new RangeHeaderValue(0, 0);
+            using var response = await Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+                .ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return null;
+            }
+
+            var size = response.StatusCode == HttpStatusCode.PartialContent
+                ? response.Content.Headers.ContentRange?.Length ?? -1L
+                : response.Content.Headers.ContentLength ?? -1L;
+            return new RemoteFileInfo(response.Headers.ETag?.Tag ?? string.Empty, size);
         }
 
         private static async Task SingleDownloadAsync(

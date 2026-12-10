@@ -192,7 +192,8 @@ namespace AQRLiteHelper.Overlay
 
                     break;
                 case OverlayPhase.Extracting:
-                    _status.text = "正在解压谱面…";
+                    // Also says whether a local copy is being reused instead of downloaded.
+                    _status.text = string.IsNullOrEmpty(s.Message) ? "正在解压谱面…" : s.Message;
                     break;
                 case OverlayPhase.Opening:
                     _status.text = "正在打开编辑器…";
